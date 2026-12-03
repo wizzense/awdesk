@@ -288,7 +288,7 @@ function importance(card, nowMs, mem = {}, cfg = DEFAULTS) {
   } else {
     score = { critical: 3, high: 2, normal: 1, low: 0 }[urgency];
     if (score === undefined) score = 1;
-    if (kind === "credential") score = Math.max(score, 1);
+    if (kind === "credential") score = Math.max(score, 2);
     if (blocked) score = Math.max(score, 2);
     // Stopped work whose fallback is to stay stopped: nothing else outranks it.
     if (holdsWork(card)) score = 3;
@@ -388,7 +388,7 @@ function voiceLine(card, nowMs, { more = 0 } = {}) {
 function plainWords(s) {
   return String(s || "")
     .toLowerCase()
-    .replace(/^(done|ok|okay|yes)\s*[-:]\s*/, "")
+    .replace(/^(?:(?:done|ok|okay|yes|tell\s+(?:the\s+)?agent)\s*[-:]\s*)+/, "")
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
 }
@@ -398,7 +398,7 @@ function plainWords(s) {
  * (owner 2026-11-23). A consequence that merely repeats its label is dropped, not
  * printed twice ("Done: I added … — Done: I added …"). If no option adds anything,
  * the fairy says NOTHING -- the title above is already the card. Built only from
- * the card's own facts; "Read it to me" reads this exact sentence.
+ * the card's own facts.
  */
 function fairySummary(card) {
   if (!card || typeof card !== "object") return "";
@@ -420,6 +420,40 @@ function fairySummary(card) {
     return `${label} — ${clause}`;
   }).filter(Boolean);
   return parts.length ? `${parts.join("; ")}.`.slice(0, 480) : "";
+}
+
+/**
+ * The spoken card reading for "Read it to me" and fairy voice nudges: ALWAYS
+ * leads with the card's actual question/title, followed by concise options
+ * (never options-only).
+ */
+function readCard(card, nowMs = Date.now(), { more = 0 } = {}) {
+  if (!card || typeof card !== "object") return "";
+  const rawTitle = String(card.title || "a decision")
+    .replace(/^Claude Code needs you:\s*/i, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+  const title = rawTitle || "a decision";
+  const head = /[.?!]$/.test(title) ? title : `${title}.`;
+  const kind = lower(card.kind);
+  let body;
+  if (kind === "credential") {
+    body = `${head} It needs a secret; open it to enter it.`;
+  } else {
+    const summary = fairySummary(card);
+    if (summary) {
+      body = `${head} Options: ${summary}`;
+    } else {
+      const options = Array.isArray(card.options) ? card.options.slice(0, 4) : [];
+      const labels = options
+        .map((o) => String((o && (o.label || o.key)) || "").trim().slice(0, 60))
+        .filter(Boolean);
+      body = labels.length ? `${head} Options: ${labels.join("; ")}.` : head;
+    }
+  }
+  const tail = more > 0 ? ` And ${more} more after that.` : "";
+  return `${body}${tail}`.slice(0, 600);
 }
 
 /**
@@ -514,8 +548,13 @@ function plan(cards, mems, ctx = {}, cfg = DEFAULTS) {
     // its glow, but takes its turn like any first ask (below).
     const firstAsk = !arrived && !(Number(mem.lastNudgeAt) > 0);
     const base = levelFor(imp, mem, cfg, { climbs: louder });
-    live.push({ card, mem, imp, louder, arrived, firstAsk, hold: holdsWork(card) && louder,
-      level: firstAsk && louder ? Math.max(base, LEVEL.FLUTTER) : base, order: i });
+    const fresh = !(createdMs(card) > 0 && nowMs - createdMs(card) > cfg.freshMs);
+    const activeBlock = Boolean((card.blocking === true || lower(card.kind) === "blocked") && fresh && !ackOnly(card));
+    const hasSession = Boolean(String(card.sessionId || "").trim() && fresh && !ackOnly(card));
+    live.push({ card, mem, imp, louder, arrived, firstAsk, fresh, activeBlock, hasSession,
+      hold: (holdsWork(card) && louder) || activeBlock,
+      level: firstAsk && louder ? Math.max(base, LEVEL.FLUTTER) : base,
+      order: i });
   }
   if (!live.length) return { act: "none", reason: "nothing waiting that needs a nudge" };
   const due = live.filter((x) => {
@@ -557,6 +596,8 @@ function plan(cards, mems, ctx = {}, cfg = DEFAULTS) {
   due.sort((a, b) => ((b.hold ? 1 : 0) - (a.hold ? 1 : 0)) || ((b.arrived ? 1 : 0) - (a.arrived ? 1 : 0))
     || (turn(b) - turn(a))
     || (b.level - a.level) || (b.imp - a.imp)
+    || ((b.fresh ? 1 : 0) - (a.fresh ? 1 : 0))
+    || ((b.hasSession ? 1 : 0) - (a.hasSession ? 1 : 0))
     || ((Number(b.mem.ignored) || 0) - (Number(a.mem.ignored) || 0))
     || ((a.mem.lastNudgeAt ? 1 : 0) - (b.mem.lastNudgeAt ? 1 : 0)) || (a.order - b.order));
   const top = due[0];
@@ -799,8 +840,10 @@ function whisperView(decision, nowMs = Date.now()) {
     .map((o) => ({
       key: String(o.key),
       label: String(o.label || o.key).slice(0, 120),
-      // A consequence that only repeats its label ("Leave them" / "Leave them") says nothing.
-      consequence: sameText(o.consequence, o.label || o.key) ? "" : String(o.consequence || "").slice(0, 160),
+      // A consequence that only repeats its label ("Leave them" / "tell the agent: Leave them") says nothing.
+      consequence: (sameText(o.consequence, o.label || o.key)
+        || (plainWords(o.consequence) && plainWords(o.consequence) === plainWords(o.label || o.key)))
+        ? "" : String(o.consequence || "").slice(0, 160),
       // Highlighted = what suggestedOption names: never a hold default on stopped work.
       recommended: Boolean(o.recommended) || Boolean(suggested && !suggested.inSession && lower(suggested.label) === lower(o.label || o.key)),
     }));
@@ -961,7 +1004,9 @@ module.exports = {
   whyNow,
   leadFor,
   voiceLine,
+  plainWords,
   fairySummary,
+  readCard,
   isArrival,
   backlogSplit,
   backlogLabel,

@@ -792,7 +792,7 @@ test("the count is a BUTTON, not decoration (owner 2026-11-20: the 58 read as pa
   assert.match(html, /#badge\.on::after \{ content: "›"/, "a chevron says 'this opens something'");
   // The 72 px window ignores clicks outside the disc: the badge must be in the hit test.
   assert.match(html, /function badgeUnder\(e\)/, "the badge's rect is measured");
-  assert.match(html, /toggleHit\(onDisc \|\| Boolean\(m\) \|\| badgeUnder\(e\)\)/, "and it is part of the hit test");
+  assert.match(html, /toggleHit\(onDisc \|\| Boolean\(m\) \|\| (?:onBadge|badgeUnder\(e\))/, "and it is part of the hit test");
   // A keyboard user gets the same door.
   assert.match(html, /badge\.addEventListener\("keydown"/);
   assert.match(html, /role", "button"/);
@@ -2113,15 +2113,32 @@ test("a new companion list drops the tip and hands the swarm back to click-throu
   assert.equal(swarm.ignoreMouse, true, "and the swarm passes clicks through again");
 });
 
-test("the orb page draws no native tooltip; its own line rides the guarded tip window", () => {
+test("the fairy overlay views draw no native HTML tooltips; hover lines ride the guarded tip window", () => {
   const html = fs.readFileSync(path.join(__dirname, "orb.html"), "utf8");
   const orb = html.slice(html.indexOf('if (view === "orb")'), html.indexOf('if (view === "swarm")'));
-  assert.doesNotMatch(orb, /<div id="orb" title=/, "no native title on the disc");
-  assert.doesNotMatch(orb, /orb\.title = (?!"")/, "the title is only ever cleared");
-  assert.match(orb, /api\.onHitReset/);
   const swarm = html.slice(html.indexOf('if (view === "swarm")'), html.indexOf("// ── the right-click menu"));
+  const menuToBubble = html.slice(html.indexOf('if (view === "menu")'), html.indexOf('if (view === "bubble")'));
+  for (const [name, slice] of [["orb", orb], ["swarm/pin", swarm], ["menu/tip/nudge", menuToBubble]]) {
+    assert.doesNotMatch(slice, /\stitle="/, `${name}: no native HTML title attribute`);
+    assert.doesNotMatch(slice, /\.title[ \t]*=[ \t]*(?!"")/, `${name}: no native .title assignment (causes ghost OS tooltips)`);
+  }
+  assert.match(orb, /dwell\.on\("badge",\s*badgeTip/, "badge count sentence rides the guarded dwell tip");
+  assert.match(orb, /dwell\.on\("chip",\s*chipTip/, "folded-companion dot rides the guarded dwell tip");
+  assert.match(orb, /api\.onHitReset/);
   assert.match(swarm, /api\.onHitReset/);
   assert.match(swarm, /orbited out from under a still pointer/);
+});
+
+test("a hidden fairy window cannot pop a ghost tip, and flying away drops an active tip", async () => {
+  startAttention();
+  const orb = orbWin();
+  cursor = { x: 500, y: 400 };
+  await invoke("desk:fairy-tip", orb, "39 need you · all workspaces", { x: 500, y: 400 });
+  assert.equal(tipWin().isVisible(), true, "visible orb can show a guarded tip");
+  orbWindow.hideOrb();
+  assert.equal(tipWin().isVisible(), false, "hiding the orb drops the tip");
+  await invoke("desk:fairy-tip", orb, "39 need you · all workspaces", { x: 500, y: 400 });
+  assert.equal(tipWin().isVisible(), false, "a stale dwell IPC from a hidden orb never pops a ghost tip");
 });
 
 // ── owner 2026-11-14: the Aither panel, one box, one button, every action works ──
@@ -2570,10 +2587,13 @@ test("the owner hides the fairy with cards waiting: those cards do not bring it 
   startAttention();
   orbWindow.setAttentionCards([blockedCard({ id: "d-h1" })]);
   orbWindow.hideOrb();
+  assert.equal(orbWindow.carriesCards(), false, "owner-hidden fairy yields the attention claim so fallback lanes deliver");
   orbWindow.setAttentionCards([blockedCard({ id: "d-h1" })]);
   assert.equal(orbWindow.state().visible, false, "his hide holds for the cards he saw");
+  assert.equal(orbWindow.carriesCards(), false, "still owner-hidden: claim stays off");
   orbWindow.setAttentionCards([blockedCard({ id: "d-h1" }), blockedCard({ id: "d-h2" })]);
   assert.equal(orbWindow.state().visible, true, "a new card surfaces it");
+  assert.equal(orbWindow.carriesCards(), true, "once surfaced again, the fairy reclaims attention");
 });
 
 test("the cluster grows with sessions and decisions, shrinks when they end, and reaps an unreadable source after 30 s", () => {
@@ -2615,7 +2635,7 @@ test("the swarm page keeps the cluster count behind the ring, never a floating n
   // Owner 2026-11-22: no unlabelled "+40" over the cluster. The bead's count lives
   // in its hover line (mateTip) and in the count element's title/aria.
   assert.doesNotMatch(html, /c\.kind === "more" \? `\+\$/, "the bead draws no number");
-  assert.match(html, /countEl\.title = total > 0/, "the ring's total stays in the title");
+  assert.match(html, /const ringLabel = total > 0[\s\S]*?countEl\.setAttribute\("aria-label", ringLabel\)/, "the ring's total stays in aria-label / data-tip (no native title)");
   const main = fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8");
   assert.match(main, /claim: \(\) => \(orbWindow\.carriesCards\(\) \? \{ attention: "fairy" \} : null\)/,
     "the heartbeat claim no longer needs the fairy companion mode or an on-screen fairy");
@@ -2889,6 +2909,47 @@ test("the whisper card shows Read it to me and Answer by voice without opening '
   assert.match(voice, /data-act="read"/);
   assert.match(voice, /data-act="talk"/);
   assert.match(html, /#n-foot button, #n-voice button/);
+});
+
+test("the whisper card shows summary and facts on its face outside 'more' and renders option consequences inline", () => {
+  const html = require("node:fs").readFileSync(require("node:path").join(__dirname, "orb.html"), "utf8");
+  const ctxIdx = html.indexOf('<div id="n-context">');
+  const sumIdx = html.indexOf('<div id="n-sum">');
+  const factsIdx = html.indexOf('<ul id="n-facts">');
+  const actsIdx = html.indexOf('<div id="n-acts">');
+  const extraIdx = html.indexOf('<div id="n-extra">');
+  assert.ok(ctxIdx > 0 && sumIdx > ctxIdx && factsIdx > sumIdx && actsIdx > factsIdx && extraIdx > actsIdx,
+    "summary and facts render directly above the buttons, never hidden behind 'more'");
+  assert.doesNotMatch(html, /#n-extra\s+#n-sum\s*\{[^}]*nowrap/, "summary is never truncated to a single clipped line");
+  assert.match(html, /sub\.className\s*=\s*"cons"/, "option consequences render inline on each button");
+});
+
+test("Read it to me speaks the card's actual question/title followed by concise options (never options-only)", async () => {
+  const calls = startAttention({ micMuted: () => true });
+  const c = {
+    id: "d-g14",
+    title: "awgov G14 refuses any agent podman pull on 5090",
+    kind: "approval",
+    urgency: "high",
+    createdAt: Math.floor((Date.now() - 20 * 60_000) / 1000),
+    options: [
+      { key: "approve-restore", label: "approve-restore", consequence: "Restore the image once." },
+      { key: "hold", label: "hold", consequence: "Keep pulls blocked." },
+    ],
+  };
+  orbWindow.setAttentionCards([c]);
+  orbWindow.__resetAttentionClock();
+  const plan = await orbWindow.attentionTick();
+  assert.equal(plan.act, "nudge");
+  const res = await orbWindow.nudgeAct("read");
+  assert.equal(res.ok, true);
+  assert.ok(calls.speak.length >= 1, "Read it to me invoked speak");
+  const [spoken, opts] = calls.speak[calls.speak.length - 1];
+  assert.equal(opts.force, true, "Read it to me forces speech even when muted");
+  assert.match(spoken, /^awgov G14 refuses any agent podman pull on 5090\./, "must lead with the card title/question");
+  assert.match(spoken, /approve-restore/, "includes concise options");
+  assert.match(spoken, /hold/, "includes concise options");
+  orbWindow.endNudge("seen", { stay: true });
 });
 
 test("a flash re-measures the whisper so an error line is never cut off", () => {

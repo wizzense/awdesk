@@ -2839,6 +2839,9 @@ function speakAnswer(text, slotId, { onlyIfAttached = false, force = false, agen
  */
 function flyTo(point, { durationMs = null } = {}) {
   if (!alive(orbWindow)) return Promise.resolve({ ok: false, error: "no orb" });
+  // The fairy is leaving this spot: drop any hover tip immediately so it cannot
+  // hang in empty space behind a departing orb.
+  hideTip();
   const from = orbCenter();
   const to = { x: Number(point && point.x) || from.x, y: Number(point && point.y) || from.y };
   const path = spiritCore.flightPath(from, to);
@@ -4301,6 +4304,7 @@ let attentionVoiceAt = 0;
 let attentionOlderAt = 0;
 let attentionAway = false;
 let attentionReturnUntil = 0;
+let lastQuietBadge = "";
 /** {decision, view, startedAt, until, anchor, whisperAt, hovered, shown, timer, flutter} */
 let nudging = null;
 /** Injected by main: answer(id,key), open(id|null), quiet() -> "", idleMs(), speak(line,{force});
@@ -4353,11 +4357,26 @@ function currentCounts() {
   });
 }
 
+function currentQuietReason(nowMs = Date.now()) {
+  const muted = Number(state.muteUntil) > nowMs ? "nudges muted from the fairy's menu" : "";
+  return !state.visible
+    ? "the fairy is hidden"
+    : (stoodDownForAvatar ? "the body is carrying the cards" : muted || String(hookValue("quiet") || ""));
+}
+
 /** The orb badge: the cards that need the owner. With none, the answers left to read.
  *  `label` is the ONE visible count's name (owner 2026-11-22: "each number must say
  *  what it counts"); every other number is behind the hover/ring, never a raw badge. */
 function badgeView(counts = currentCounts()) {
-  if (counts.needYou > 0) return { n: counts.badge, label: "waiting", title: fairyCounts.badgeTitle(counts) };
+  if (counts.needYou > 0) {
+    const q = currentQuietReason();
+    const paused = Boolean(q && q !== "the fairy is hidden" && q !== "the body is carrying the cards");
+    return {
+      n: counts.badge,
+      label: paused ? "paused" : "waiting",
+      title: fairyCounts.badgeTitle(counts, paused ? { quiet: q } : {}),
+    };
+  }
   return {
     n: counts.unread,
     label: counts.unread ? "unread" : "",
@@ -4764,6 +4783,8 @@ function ownsAttention() {
  */
 function carriesCards() {
   if (display.mode === "avatar") return false; // the one cluster is off in avatar mode
+  if (stoodDownForAvatar) return false;
+  if (!state.visible && state.ownerHid) return false;
   return Boolean(attentionTimer && !quitting && alive(orbWindow) && state.cluster !== false);
 }
 
@@ -4802,11 +4823,16 @@ async function attentionTick() {
       attentionAway = false;
       attentionReturnUntil = nowMs + 5 * 60_000; // the next nudge is "while you were away"
     }
+    const bubbleBusy = alive(bubbleWindow) && bubbleWindow.isVisible() && !(state.card && state.card.pin);
     const busy = Boolean(nudging || flight || tripBusy || dragging || inflight || drafting || regionWait
-      || (alive(bubbleWindow) && bubbleWindow.isVisible()));
+      || bubbleBusy);
     const muted = Number(state.muteUntil) > nowMs ? "nudges muted from the fairy's menu" : "";
     // The body carries the cards while it is up (one companion surface).
     const quiet = !state.visible ? "the fairy is hidden" : (stoodDownForAvatar ? "the body is carrying the cards" : muted || String(hookValue("quiet") || ""));
+    if (quiet !== lastQuietBadge) {
+      lastQuietBadge = quiet;
+      sendBadge();
+    }
     const ctx = {
       nowMs,
       lastNudgeAt: attentionLastAt,
@@ -4950,9 +4976,10 @@ function startFlutter() {
 }
 
 function speakNudge(decision, { force = false } = {}) {
-  // "Read it to me" reads the FAIRY SUMMARY -- one plain sentence built from the
-  // card's facts (owner 2026-11-23), the same sentence shown above the buttons.
-  const line = fairyAttention.fairySummary(decision.card)
+  // Always lead with the card's actual question/title + concise options
+  // (never options-only). "Read it to me" (force) reads this card cleanly;
+  // background repeats may append the remaining count.
+  const line = fairyAttention.readCard(decision.card, Date.now(), { more: force ? 0 : decision.more })
     || fairyAttention.voiceLine(decision.card, Date.now(), { more: decision.more });
   attentionVoiceAt = Date.now();
   return hookValue("speak", line, { force }) !== false;
@@ -6436,11 +6463,13 @@ function releaseHover() {
 
 // ── IPC ─────────────────────────────────────────────────────────────────────
 
+function orbSenderWindow(sender) {
+  return [orbWindow, bubbleWindow, nudgeWindow, swarmWindow, menuWindow, tipWindow, ...pinWindows.values()]
+    .find((w) => alive(w) && w.webContents === sender) || null;
+}
+
 function fromOrb(sender) {
-  const ids = [orbWindow, bubbleWindow, nudgeWindow, swarmWindow, menuWindow, tipWindow, ...pinWindows.values()]
-    .filter(alive)
-    .map((w) => w.webContents);
-  return ids.some((wc) => wc === sender);
+  return Boolean(orbSenderWindow(sender));
 }
 
 /** One panel/orb action: screen, region, text, find, web, or a typed aw-verb or sprite teach. */
@@ -6523,7 +6552,12 @@ function handlers() {
     // cards to keep popping and they change so fast"). A page that still asks is
     // refused; a hover shows a one-line tooltip (desk:fairy-tip), a click opens the card.
     "desk:orb-peek": guard(() => ({ ok: false, reason: "a hover never opens a card: click the fairy" })),
-    "desk:fairy-tip": guard((_sender, text, point) => (text ? showTip(text, point) : hideTip())),
+    "desk:fairy-tip": guard((sender, text, point) => {
+      if (!text) return hideTip();
+      const win = orbSenderWindow(sender);
+      if (!win || !win.isVisible()) return hideTip();
+      return showTip(text, point);
+    }),
     // Right click: a companion's menu, or the orb's. A pick is checked against the menu shown.
     "desk:fairy-menu": guard((_sender, id, agent) => fairyMenuFor(id, agent)),
     "desk:orb-menu": guard(() => orbMenu()),

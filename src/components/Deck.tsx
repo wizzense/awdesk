@@ -6,7 +6,7 @@ import { CardUi } from './CardUi';
 import { AtlasSection } from './AtlasSection';
 import { FairyMark } from './FairyMark';
 import { drawableCardUi } from '../deck/card-ui-tree';
-import { fairySummary } from '../deck/fairy-summary';
+import { fairySummary, readCard } from '../deck/fairy-summary';
 import { DeckLinks, canOpenUrl, hasSessionBridge, openDeskUrl, type DeckLinkHandlers } from '../deck/session-context';
 import { endedSessionIds, sessionPill, sessionRowTitle } from '../deck/session-text';
 import { useDeckState } from '../deck/use-deck-state';
@@ -1710,7 +1710,7 @@ export function DecisionRow({
       <button
         className="deck-btn deck-btn-xs deck-fairy-read"
         title="Aither reads this summary out loud"
-        onClick={() => void bridgeDeck()?.action('speak', fairy)}
+        onClick={() => void bridgeDeck()?.action('speak', readCard(card))}
       >
         Read it to me
       </button>

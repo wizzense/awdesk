@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fairySummary } from './fairy-summary';
+import { fairySummary, plainWords, readCard } from './fairy-summary';
 
 describe('fairySummary', () => {
   it('says what each answer DOES, from the option consequences only (never the title)', () => {
@@ -39,8 +39,54 @@ describe('fairySummary', () => {
     );
   });
 
+  it('strips "tell the agent:" prefixes so consequences never duplicate labels', () => {
+    expect(plainWords('tell the agent: approve-restore')).toBe('approve restore');
+    expect(plainWords('tell the agent: Done: I added role')).toBe('i added role');
+    const dup = {
+      title: 'awgov G14 refuses any agent podman pull on 5090',
+      options: [
+        { key: 'approve-restore', label: 'approve-restore', consequence: 'tell the agent: approve-restore' },
+        { key: 'hold', label: 'hold', consequence: 'tell the agent: hold' },
+      ],
+    };
+    expect(fairySummary(dup)).toBe('');
+  });
+
   it('empty and malformed cards produce nothing', () => {
     expect(fairySummary(null)).toBe('');
     expect(fairySummary({})).toBe('');
+  });
+});
+
+describe('readCard', () => {
+  it('always leads with the card question/title plus concise options (never options-only)', () => {
+    expect(
+      readCard({
+        title: 'awgov G14 refuses any agent podman pull on 5090',
+        options: [
+          { key: 'approve-restore', label: 'approve-restore', consequence: 'Restore the image once.' },
+          { key: 'hold', label: 'hold', consequence: 'Keep pulls blocked.' },
+        ],
+      }),
+    ).toBe(
+      'awgov G14 refuses any agent podman pull on 5090. Options: approve-restore — Restore the image once; hold — Keep pulls blocked.',
+    );
+
+    expect(
+      readCard({
+        title: 'awgov G14 refuses any agent podman pull on 5090',
+        options: [
+          { key: 'approve-restore', label: 'approve-restore', consequence: 'tell the agent: approve-restore' },
+          { key: 'hold', label: 'hold', consequence: '' },
+        ],
+      }),
+    ).toBe('awgov G14 refuses any agent podman pull on 5090. Options: approve-restore; hold.');
+  });
+
+  it('handles credential cards and empty inputs cleanly', () => {
+    expect(readCard({ title: 'Proton Bridge refused the stored password', kind: 'credential' })).toBe(
+      'Proton Bridge refused the stored password. It needs a secret; open it to enter it.',
+    );
+    expect(readCard(null)).toBe('');
   });
 });

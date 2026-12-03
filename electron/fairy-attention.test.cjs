@@ -42,7 +42,7 @@ test("blocked and credential cards matter; a stale blocked one stops shouting", 
   assert.equal(fa.importance(card({ kind: "blocked", blocking: true }), NOW), 3);
   // Stopped, but the card suggests the answer that lets it go on: it matters, no more.
   assert.equal(fa.importance(card({ kind: "blocked", blocking: true, defaultKey: "cut" }), NOW), 2);
-  assert.equal(fa.importance(card({ kind: "credential", options: [] }), NOW), 1);
+  assert.equal(fa.importance(card({ kind: "credential", options: [] }), NOW), 2);
   const oldBlocked = card({ kind: "blocked", blocking: true, createdAt: sec(NOW - 30 * 60 * MIN) });
   assert.equal(fa.importance(oldBlocked, NOW), 1);
   const ancient = card({ urgency: "high", createdAt: sec(NOW - 6 * 24 * 60 * MIN) });
@@ -249,6 +249,58 @@ test("a consequence that only repeats its label is never printed twice", () => {
     ],
   });
   assert.equal(fa.fairySummary(mixed), "Deny — Jason stays a plain member.");
+  // harness_plane.py used to wrap every option label in "tell the agent: <label>".
+  const tellAgent = card({
+    title: "awgov G14 refuses any agent podman pull on 5090",
+    options: [
+      { key: "approve-restore", label: "approve-restore", consequence: "tell the agent: approve-restore" },
+      { key: "hold", label: "hold", consequence: "tell the agent: hold" },
+    ],
+  });
+  assert.equal(fa.plainWords("tell the agent: approve-restore"), "approve restore");
+  assert.equal(fa.fairySummary(tellAgent), "", "tell-the-agent prefix duplicating the label is dropped");
+  const tellView = fa.whisperView({ card: tellAgent, level: 2 }, NOW);
+  assert.equal(tellView.options[0].consequence, "", "whisper option hides duplicate tell-the-agent consequence");
+});
+
+test("readCard always leads with the card's actual question/title + concise options (never options-only)", () => {
+  // With distinct consequences: title first, then concise option consequences.
+  const distinct = card({
+    title: "awgov G14 refuses any agent podman pull on 5090",
+    options: [
+      { key: "approve-restore", label: "approve-restore", consequence: "Restore the image once." },
+      { key: "hold", label: "hold", consequence: "Keep pulls blocked." },
+    ],
+  });
+  assert.equal(
+    fa.readCard(distinct, NOW),
+    "awgov G14 refuses any agent podman pull on 5090. Options: approve-restore — Restore the image once; hold — Keep pulls blocked.",
+  );
+  // With no distinct consequences (or stripped tell-the-agent duplicates): title + option labels.
+  const labelOnly = card({
+    title: "awgov G14 refuses any agent podman pull on 5090",
+    options: [
+      { key: "approve-restore", label: "approve-restore", consequence: "tell the agent: approve-restore" },
+      { key: "hold", label: "hold", consequence: "" },
+    ],
+  });
+  assert.equal(
+    fa.readCard(labelOnly, NOW),
+    "awgov G14 refuses any agent podman pull on 5090. Options: approve-restore; hold.",
+  );
+  // Strips "Claude Code needs you:" prefix and preserves trailing question mark.
+  const cc = card({
+    title: "Claude Code needs you: Restart the scheduler?",
+    options: [{ key: "yes", label: "Restart now" }, { key: "no", label: "Later" }],
+  });
+  assert.equal(fa.readCard(cc, NOW), "Restart the scheduler? Options: Restart now; Later.");
+  // Credential card leads with title + secret instruction.
+  assert.equal(
+    fa.readCard(card({ kind: "credential", title: "Proton Bridge refused the stored password" }), NOW),
+    "Proton Bridge refused the stored password. It needs a secret; open it to enter it.",
+  );
+  // Background repeat appends remaining count when requested.
+  assert.match(fa.readCard(labelOnly, NOW, { more: 2 }), /And 2 more after that\.$/);
 });
 
 test("the whisper never clips the title and carries the summary above the buttons", () => {
@@ -714,4 +766,35 @@ test("one kind waiting alone takes every slot", () => {
   const p = fa.plan(fresh, asked, { nowMs: NOW, lastNudgeAt: NOW - 4 * MIN });
   assert.equal(p.act, "nudge");
   assert.equal(p.card.id, "d-f3", "the fourth never-asked card is asked, not held for a repeat that is not due");
+});
+
+test("fresh active-session decisions beat day-old orphan credentials of equal level", () => {
+  const dayOldCred = card({
+    id: "d-oldc",
+    kind: "credential",
+    urgency: "normal",
+    options: [],
+    createdAt: sec(NOW - 26 * 60 * MIN),
+  });
+  const liveAsk = card({
+    id: "d-live",
+    kind: "decision",
+    urgency: "high",
+    sessionId: "sess-active-1",
+    createdAt: sec(NOW - 20 * MIN),
+  });
+  const p = fa.plan([dayOldCred, liveAsk], {}, { nowMs: NOW });
+  assert.equal(p.act, "nudge");
+  assert.equal(p.card.id, "d-live", "a fresh live-session decision outranks a day-old credential");
+
+  const blockingWithRec = card({
+    id: "d-blk1",
+    kind: "blocked",
+    blocking: true,
+    defaultKey: "cut",
+    createdAt: sec(NOW - 15 * MIN),
+  });
+  const p2 = fa.plan([dayOldCred, liveAsk, blockingWithRec], {}, { nowMs: NOW });
+  assert.equal(p2.act, "nudge");
+  assert.equal(p2.card.id, "d-blk1", "a fresh blocking session card always jumps straight to #1");
 });
